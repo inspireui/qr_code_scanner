@@ -4,8 +4,9 @@ import 'dart:async';
 import 'dart:core';
 import 'dart:html' as html;
 import 'dart:js_util';
-import 'dart:ui' as ui;
 
+// ignore_for_file: avoid_web_libraries_in_flutter
+import 'web_view_registry.dart';
 import 'package:flutter/material.dart';
 
 import '../../qr_code_scanner.dart';
@@ -20,13 +21,15 @@ import 'media.dart';
 
 class WebQrView extends StatefulWidget {
   final QRViewCreatedCallback onPlatformViewCreated;
+  final PermissionSetCallback? onPermissionSet;
   final CameraFacing? cameraFacing;
 
-  const WebQrView(
-      {Key? key,
-      required this.onPlatformViewCreated,
-      this.cameraFacing = CameraFacing.front})
-      : super(key: key);
+  const WebQrView({
+    Key? key,
+    required this.onPlatformViewCreated,
+    this.onPermissionSet,
+    this.cameraFacing = CameraFacing.front,
+  }) : super(key: key);
 
   @override
   _WebQrViewState createState() => _WebQrViewState();
@@ -35,8 +38,8 @@ class WebQrView extends StatefulWidget {
       html.DivElement(); // need a global for the registerViewFactory
 
   static Future<bool> cameraAvailable() async {
-    final sources =
-        await html.window.navigator.mediaDevices!.enumerateDevices();
+    final sources = await html.window.navigator.mediaDevices!
+        .enumerateDevices();
     // List<String> vidIds = [];
     var hasCam = false;
     for (final e in sources) {
@@ -78,9 +81,14 @@ class _WebQrViewState extends State<WebQrView> {
 
     // video = html.VideoElement();
     WebQrView.vidDiv.children = [video];
-    // ignore: UNDEFINED_PREFIXED_NAME
-    ui.platformViewRegistry
-        .registerViewFactory(viewID, (int id) => WebQrView.vidDiv);
+    // ignore: undefined_prefixed_name
+    platformViewRegistry.registerViewFactory(
+      viewID,
+      (int id) => WebQrView.vidDiv,
+    );
+
+    print('[QR Scanner Web] viewID: $viewID');
+
     // giving JavaScipt some time to process the DOM changes
     Timer(const Duration(milliseconds: 500), () {
       start();
@@ -90,8 +98,9 @@ class _WebQrViewState extends State<WebQrView> {
   Future start() async {
     await _makeCall();
     _frameIntervall?.cancel();
-    _frameIntervall =
-        Timer.periodic(const Duration(milliseconds: 200), (timer) {
+    _frameIntervall = Timer.periodic(const Duration(milliseconds: 200), (
+      timer,
+    ) {
       _captureFrame2();
     });
   }
@@ -120,25 +129,32 @@ class _WebQrViewState extends State<WebQrView> {
 
     try {
       var constraints = UserMediaOptions(
-          video: VideoOptions(
-        facingMode: (facing == CameraFacing.front ? 'user' : 'environment'),
-      ));
+        video: VideoOptions(
+          facingMode: (facing == CameraFacing.front ? 'user' : 'environment'),
+        ),
+      );
       // dart style, not working properly:
       // var stream =
       //     await html.window.navigator.mediaDevices.getUserMedia(constraints);
       // straight JS:
-      var stream = await promiseToFuture(getUserMedia(constraints));
-      _localStream = stream;
-      video.srcObject = _localStream;
-      video.setAttribute('playsinline',
-          'true'); // required to tell iOS safari we don't want fullscreen
       if (_controller == null) {
         _controller = QRViewControllerWeb(this);
         widget.onPlatformViewCreated(_controller!);
       }
+      var stream = await promiseToFuture(getUserMedia(constraints));
+      widget.onPermissionSet?.call(_controller!, true);
+      _localStream = stream;
+      video.srcObject = _localStream;
+      video.setAttribute(
+        'playsinline',
+        'true',
+      ); // required to tell iOS safari we don't want fullscreen
       await video.play();
     } catch (e) {
       cancel();
+      if (e.toString().contains("NotAllowedError")) {
+        widget.onPermissionSet?.call(_controller!, false);
+      }
       setState(() {
         _errorMsg = e.toString();
       });
@@ -171,27 +187,38 @@ class _WebQrViewState extends State<WebQrView> {
     if (_localStream == null) {
       return null;
     }
-    final canvas =
-        html.CanvasElement(width: video.videoWidth, height: video.videoHeight);
+    final canvas = html.CanvasElement(
+      width: video.videoWidth,
+      height: video.videoHeight,
+    );
     final ctx = canvas.context2D;
     // canvas.width = video.videoWidth;
     // canvas.height = video.videoHeight;
     ctx.drawImage(video, 0, 0);
     final imgData = ctx.getImageData(0, 0, canvas.width!, canvas.height!);
 
-    final size =
-        Size(canvas.width?.toDouble() ?? 0, canvas.height?.toDouble() ?? 0);
+    final size = Size(
+      canvas.width?.toDouble() ?? 0,
+      canvas.height?.toDouble() ?? 0,
+    );
     if (size != _size) {
       setState(() {
         _setCanvasSize(size);
       });
     }
 
-    final code = jsQR(imgData.data, canvas.width, canvas.height);
-    // ignore: unnecessary_null_comparison
-    if (code != null) {
-      _scanUpdateController
-          .add(Barcode(code.data, BarcodeFormat.qrcode, code.data.codeUnits));
+    try {
+      final code = jsQR(imgData.data, canvas.width, canvas.height);
+      // ignore: unnecessary_null_comparison
+      if (code != null && code.data != null) {
+        _scanUpdateController.add(
+          Barcode(code.data, BarcodeFormat.qrcode, code.data.codeUnits),
+        );
+      }
+    } on NoSuchMethodError {
+      // Do nothing, this exception occurs continously in web release when no
+      // code is found.
+      // NoSuchMethodError: method not found: 'get$data' on null
     }
   }
 
@@ -234,7 +261,7 @@ class _WebQrViewState extends State<WebQrView> {
     );
   }
 
-  void _setCanvasSize(ui.Size size) {
+  void _setCanvasSize(Size size) {
     setState(() {
       _size = size;
     });
@@ -313,8 +340,12 @@ class QRViewControllerWeb implements QRViewController {
   }
 }
 
-Widget createWebQrView({onPlatformViewCreated, CameraFacing? cameraFacing}) =>
-    WebQrView(
-      onPlatformViewCreated: onPlatformViewCreated,
-      cameraFacing: cameraFacing,
-    );
+Widget createWebQrView({
+  onPlatformViewCreated,
+  onPermissionSet,
+  CameraFacing? cameraFacing,
+}) => WebQrView(
+  onPlatformViewCreated: onPlatformViewCreated,
+  onPermissionSet: onPermissionSet,
+  cameraFacing: cameraFacing,
+);

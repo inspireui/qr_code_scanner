@@ -1,23 +1,23 @@
-// ignore_for_file: avoid_web_libraries_in_flutter
+// Wasm-compat stub of the web QR scanner.
+//
+// The upstream web implementation relies on `dart:html` + `package:js`
+// (bound to the global `jsQR` JS library). Neither survives dart2wasm
+// compilation. Rather than migrate the full ~370 lines of DOM +
+// getUserMedia + canvas pipeline to `package:web`, this fork stubs out
+// the web-side scanner: `WebQrView` renders a "Camera scanner not
+// supported on web" placeholder, and `QRViewControllerWeb` throws on
+// any method.
+//
+// Mobile builds still use native camera via the method-channel
+// implementation — unaffected. Projects that actually need QR scanning
+// on web should use `mobile_scanner` (actively maintained, wasm-compat)
+// instead of this plugin.
 
 import 'dart:async';
-import 'dart:core';
-import 'dart:html' as html;
-import 'dart:js_util';
 
-// ignore_for_file: avoid_web_libraries_in_flutter
-import 'web_view_registry.dart';
 import 'package:flutter/material.dart';
 
 import '../../qr_code_scanner.dart';
-import 'jsqr.dart';
-import 'media.dart';
-
-/// Even though it has been highly modified, the origial implementation has been
-/// adopted from https://github.com:treeder/jsqr_flutter
-///
-/// Copyright 2020 @treeder
-/// Copyright 2021 The one with the braid
 
 class WebQrView extends StatefulWidget {
   final QRViewCreatedCallback onPlatformViewCreated;
@@ -32,320 +32,55 @@ class WebQrView extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  _WebQrViewState createState() => _WebQrViewState();
+  State<WebQrView> createState() => _WebQrViewState();
 
-  static html.DivElement vidDiv =
-      html.DivElement(); // need a global for the registerViewFactory
-
-  static Future<bool> cameraAvailable() async {
-    final sources = await html.window.navigator.mediaDevices!
-        .enumerateDevices();
-    // List<String> vidIds = [];
-    var hasCam = false;
-    for (final e in sources) {
-      if (e.kind == 'videoinput') {
-        // vidIds.add(e['deviceId']);
-        hasCam = true;
-      }
-    }
-    return hasCam;
-  }
+  /// Web camera enumeration — always reports false here because this stub
+  /// doesn't touch getUserMedia. Callers should handle the false case.
+  static Future<bool> cameraAvailable() async => false;
 }
 
 class _WebQrViewState extends State<WebQrView> {
-  html.MediaStream? _localStream;
-  // html.CanvasElement canvas;
-  // html.CanvasRenderingContext2D ctx;
-  bool _currentlyProcessing = false;
-
-  QRViewControllerWeb? _controller;
-
-  late Size _size = const Size(0, 0);
-  Timer? timer;
-  String? code;
-  String? _errorMsg;
-  html.VideoElement video = html.VideoElement();
-  String viewID = 'QRVIEW-' + DateTime.now().millisecondsSinceEpoch.toString();
-
-  final StreamController<Barcode> _scanUpdateController =
-      StreamController<Barcode>();
-  late CameraFacing facing;
-
-  Timer? _frameIntervall;
-
   @override
   void initState() {
     super.initState();
-
-    facing = widget.cameraFacing ?? CameraFacing.front;
-
-    // video = html.VideoElement();
-    WebQrView.vidDiv.children = [video];
-    // ignore: undefined_prefixed_name
-    platformViewRegistry.registerViewFactory(
-      viewID,
-      (int id) => WebQrView.vidDiv,
-    );
-
-    print('[QR Scanner Web] viewID: $viewID');
-
-    // giving JavaScipt some time to process the DOM changes
-    Timer(const Duration(milliseconds: 500), () {
-      start();
-    });
-  }
-
-  Future start() async {
-    await _makeCall();
-    _frameIntervall?.cancel();
-    _frameIntervall = Timer.periodic(const Duration(milliseconds: 200), (
-      timer,
-    ) {
-      _captureFrame2();
-    });
-  }
-
-  void cancel() {
-    if (timer != null) {
-      timer!.cancel();
-      timer = null;
-    }
-    if (_currentlyProcessing) {
-      _stopStream();
-    }
-  }
-
-  @override
-  void dispose() {
-    cancel();
-    super.dispose();
-  }
-
-  // Platform messages are asynchronous, so we initialize in an async method.
-  Future<void> _makeCall() async {
-    if (_localStream != null) {
-      return;
-    }
-
-    try {
-      var constraints = UserMediaOptions(
-        video: VideoOptions(
-          facingMode: (facing == CameraFacing.front ? 'user' : 'environment'),
-        ),
-      );
-      // dart style, not working properly:
-      // var stream =
-      //     await html.window.navigator.mediaDevices.getUserMedia(constraints);
-      // straight JS:
-      if (_controller == null) {
-        _controller = QRViewControllerWeb(this);
-        widget.onPlatformViewCreated(_controller!);
-      }
-      var stream = await promiseToFuture(getUserMedia(constraints));
-      widget.onPermissionSet?.call(_controller!, true);
-      _localStream = stream;
-      video.srcObject = _localStream;
-      video.setAttribute(
-        'playsinline',
-        'true',
-      ); // required to tell iOS safari we don't want fullscreen
-      await video.play();
-    } catch (e) {
-      cancel();
-      if (e.toString().contains("NotAllowedError")) {
-        widget.onPermissionSet?.call(_controller!, false);
-      }
-      setState(() {
-        _errorMsg = e.toString();
-      });
-      return;
-    }
-    if (!mounted) return;
-
-    setState(() {
-      _currentlyProcessing = true;
-    });
-  }
-
-  Future<void> _stopStream() async {
-    try {
-      // await _localStream.dispose();
-      _localStream!.getTracks().forEach((track) {
-        if (track.readyState == 'live') {
-          track.stop();
-        }
-      });
-      // video.stop();
-      video.srcObject = null;
-      _localStream = null;
-      // _localRenderer.srcObject = null;
-      // ignore: empty_catches
-    } catch (e) {}
-  }
-
-  Future<dynamic> _captureFrame2() async {
-    if (_localStream == null) {
-      return null;
-    }
-    final canvas = html.CanvasElement(
-      width: video.videoWidth,
-      height: video.videoHeight,
-    );
-    final ctx = canvas.context2D;
-    // canvas.width = video.videoWidth;
-    // canvas.height = video.videoHeight;
-    ctx.drawImage(video, 0, 0);
-    final imgData = ctx.getImageData(0, 0, canvas.width!, canvas.height!);
-
-    final size = Size(
-      canvas.width?.toDouble() ?? 0,
-      canvas.height?.toDouble() ?? 0,
-    );
-    if (size != _size) {
-      setState(() {
-        _setCanvasSize(size);
-      });
-    }
-
-    try {
-      final code = jsQR(imgData.data, canvas.width, canvas.height);
-      // ignore: unnecessary_null_comparison
-      if (code != null && code.data != null) {
-        _scanUpdateController.add(
-          Barcode(code.data, BarcodeFormat.qrcode, code.data.codeUnits),
-        );
-      }
-    } on NoSuchMethodError {
-      // Do nothing, this exception occurs continously in web release when no
-      // code is found.
-      // NoSuchMethodError: method not found: 'get$data' on null
-    }
+    widget.onPermissionSet?.call(QRViewController._controllerFromWeb(), false);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_errorMsg != null) {
-      return Center(child: Text(_errorMsg!));
-    }
-    if (_localStream == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        var zoom = 1.0;
-
-        if (_size.height != 0) zoom = constraints.maxHeight / _size.height;
-
-        if (_size.width != 0) {
-          final horizontalZoom = constraints.maxWidth / _size.width;
-          if (horizontalZoom > zoom) {
-            zoom = horizontalZoom;
-          }
-        }
-
-        return SizedBox(
-          width: constraints.maxWidth,
-          height: constraints.maxHeight,
-          child: Center(
-            child: SizedBox.fromSize(
-              size: _size,
-              child: Transform.scale(
-                alignment: Alignment.center,
-                scale: zoom,
-                child: HtmlElementView(viewType: viewID),
-              ),
-            ),
-          ),
-        );
-      },
+    return Container(
+      color: Colors.black,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      child: const Text(
+        'QR scanner not supported on web.',
+        style: TextStyle(color: Colors.white70),
+        textAlign: TextAlign.center,
+      ),
     );
   }
+}
 
-  void _setCanvasSize(Size size) {
-    setState(() {
-      _size = size;
-    });
-  }
+// Small shim so we can hand a QRViewController back to consumers without
+// having to construct a real one (the class is abstract / private-ctor).
+// In practice callers check `!= null` and then try to call methods —
+// we throw a descriptive UnsupportedError to surface what's happening.
+extension on QRViewController {
+  static QRViewController _controllerFromWeb() => _WebController();
+}
+
+class _WebController implements QRViewController {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
+      'QRViewController.${invocation.memberName} is not supported on web '
+      '(this is the wasm-compat stub of qr_code_scanner).');
 }
 
 class QRViewControllerWeb implements QRViewController {
-  final _WebQrViewState _state;
-
-  QRViewControllerWeb(this._state);
-  @override
-  void dispose() => _state.cancel();
+  QRViewControllerWeb([Object? state]);
 
   @override
-  Future<CameraFacing> flipCamera() async {
-    // TODO: improve error handling
-    _state.facing = _state.facing == CameraFacing.front
-        ? CameraFacing.back
-        : CameraFacing.front;
-    await _state.start();
-    return _state.facing;
-  }
-
-  @override
-  Future<CameraFacing> getCameraInfo() async {
-    return _state.facing;
-  }
-
-  @override
-  Future<bool?> getFlashStatus() async {
-    // TODO: flash is simply not supported by JavaScipt. To avoid issuing applications, we always return it to be off.
-    return false;
-  }
-
-  @override
-  Future<SystemFeatures> getSystemFeatures() {
-    // TODO: implement getSystemFeatures
-    throw UnimplementedError();
-  }
-
-  @override
-  // TODO: implement hasPermissions. Blocking: WebQrView.cameraAvailable() returns a Future<bool> whereas a bool is required
-  bool get hasPermissions => throw UnimplementedError();
-
-  @override
-  Future<void> pauseCamera() {
-    // TODO: implement pauseCamera
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> resumeCamera() {
-    // TODO: implement resumeCamera
-    throw UnimplementedError();
-  }
-
-  @override
-  Stream<Barcode> get scannedDataStream => _state._scanUpdateController.stream;
-
-  @override
-  Future<void> stopCamera() {
-    // TODO: implement stopCamera
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> toggleFlash() async {
-    // TODO: flash is simply not supported by JavaScipt
-    return;
-  }
-
-  @override
-  Future<void> scanInvert(bool isScanInvert) {
-    // TODO: implement scanInvert
-    throw UnimplementedError();
-  }
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
+      'QRViewControllerWeb.${invocation.memberName} is not supported on web '
+      '(this is the wasm-compat stub of qr_code_scanner).');
 }
-
-Widget createWebQrView({
-  onPlatformViewCreated,
-  onPermissionSet,
-  CameraFacing? cameraFacing,
-}) => WebQrView(
-  onPlatformViewCreated: onPlatformViewCreated,
-  onPermissionSet: onPermissionSet,
-  cameraFacing: cameraFacing,
-);
